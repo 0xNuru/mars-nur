@@ -36,7 +36,7 @@ import {
 import {
   getFirestore,
   doc,
-  setDoc,
+  runTransaction,
   onSnapshot
 } from 'firebase/firestore';
 import { firebaseConfig } from './firebaseConfig';
@@ -61,8 +61,22 @@ try {
 
 const LOCAL_STORAGE_KEY = 'mars_nur_wedding_state_v1';
 const AUTHOR_STORAGE_KEY = 'mars_nur_author_v1';
+const COLLAPSED_STORAGE_KEY = 'mars_nur_collapsed_v1';
+const PRE_REPLACE_BACKUP_KEY = 'mars_nur_pre_replace_backup_v1';
 const DOC_COLLECTION = 'mars_nur_wedding';
 const DOC_ID = 'shared_state';
+
+function normalizeSharedState(raw) {
+  return {
+    tasks: Array.isArray(raw?.tasks) ? raw.tasks : [],
+    notes: Array.isArray(raw?.notes) ? raw.notes : [],
+    collapsedDays:
+      raw?.collapsedDays && typeof raw.collapsedDays === 'object' && !Array.isArray(raw.collapsedDays)
+        ? raw.collapsedDays
+        : {},
+    updatedAt: new Date().toISOString()
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Date Utilities (Wed, Dec 30, 2026 -> Sat, Jan 23, 2027)
@@ -344,25 +358,20 @@ function ConfettiBurst({ active, onDone }) {
     return () => clearTimeout(t);
   }, [active, onDone]);
 
-  if (!active) return null;
-
-  const pieces = Array.from({ length: 26 }).map((_, i) => {
+  const pieces = useMemo(() => {
     const colors = ['#E8C5C8', '#D49FA5', '#9E5E66', '#7A9A82', '#EBF1EC', '#D9C5B2'];
-    const left = 12 + Math.random() * 76;
-    const delay = Math.random() * 0.25;
-    const duration = 1.0 + Math.random() * 0.65;
-    const size = 6 + Math.random() * 5;
-    const rotation = Math.random() * 360;
-    return {
+    return Array.from({ length: 26 }, (_, i) => ({
       id: i,
       color: colors[i % colors.length],
-      left: `${left}%`,
-      delay: `${delay}s`,
-      duration: `${duration}s`,
-      size: `${size}px`,
-      rotation
-    };
-  });
+      left: `${12 + Math.random() * 76}%`,
+      delay: `${Math.random() * 0.25}s`,
+      duration: `${1.0 + Math.random() * 0.65}s`,
+      size: `${6 + Math.random() * 5}px`,
+      rotation: Math.random() * 360
+    }));
+  }, [active]);
+
+  if (!active) return null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden">
@@ -392,13 +401,21 @@ function ConfettiBurst({ active, onDone }) {
 // ---------------------------------------------------------------------------
 export default function App() {
   const [user, setUser] = useState(null);
-  const [syncStatus, setSyncStatus] = useState('local'); // 'synced' | 'syncing' | 'local'
+  const [syncStatus, setSyncStatus] = useState(() => (db ? 'syncing' : 'local')); // 'synced' | 'syncing' | 'error' | 'local'
+  const [hasLoadedRemote, setHasLoadedRemote] = useState(() => !db);
   const [data, setData] = useState(() => {
     try {
       const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (saved) return JSON.parse(saved);
     } catch {}
     return getInitialSeedState();
+  });
+  const [collapsedDays, setCollapsedDays] = useState(() => {
+    try {
+      const saved = localStorage.getItem(COLLAPSED_STORAGE_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return {};
   });
 
   const [author, setAuthor] = useState(() => {
@@ -439,11 +456,22 @@ export default function App() {
 
   const pillStripRef = useRef(null);
   const fileInputRef = useRef(null);
+  const settingsRef = useRef(null);
 
   const showToast = (msg) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(''), 2400);
   };
+
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (settingsOpen && settingsRef.current && !settingsRef.current.contains(e.target)) {
+        setSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [settingsOpen]);
 
   // Persist selected author locally
   const handleSelectAuthor = (nextAuthor) => {
@@ -522,8 +550,8 @@ export default function App() {
       try {
         await signInAnonymously(auth);
       } catch (err) {
-        console.warn('Auth fallback to local:', err);
-        setSyncStatus('local');
+        console.warn('Auth failed:', err);
+        setSyncStatus('error');
       }
     };
     initAuth();
@@ -533,7 +561,7 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Firestore real-time subscription (RULE 1 & RULE 3 compliant)
+  // Firestore real-time subscription (never writes until server confirms state)
   useEffect(() => {
     if (!db || !user) return;
     setSyncStatus('syncing');
@@ -549,46 +577,116 @@ export default function App() {
             try {
               localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(remoteData));
             } catch {}
+            setHasLoadedRemote(true);
             setSyncStatus('synced');
           }
-        } else {
-          const seed = getInitialSeedState();
-          setDoc(docRef, seed)
-            .then(() => setSyncStatus('synced'))
-            .catch(() => setSyncStatus('local'));
+        } else if (!snapshot.metadata.fromCache) {
+          runTransaction(db, async (tx) => {
+            const existing = await tx.get(docRef);
+            if (!existing.exists()) {
+              tx.set(docRef, normalizeSharedState(getInitialSeedState()));
+            }
+          })
+            .then(() => {
+              setHasLoadedRemote(true);
+              setSyncStatus('synced');
+            })
+            .catch((err) => {
+              console.warn('Firestore initial seed failed:', err);
+              setSyncStatus('error');
+            });
         }
       },
       (err) => {
-        console.warn('Firestore snapshot error, continuing local:', err);
-        setSyncStatus('local');
+        console.warn('Firestore snapshot error:', err);
+        setSyncStatus('error');
       }
     );
 
     return () => unsubscribe();
   }, [user]);
 
-  // Persist changes to localStorage + Firestore
-  const saveState = (nextState) => {
-    const stamped = {
-      tasks: Array.isArray(nextState.tasks) ? nextState.tasks : [],
-      notes: Array.isArray(nextState.notes) ? nextState.notes : [],
-      collapsedDays:
-        nextState.collapsedDays && typeof nextState.collapsedDays === 'object'
-          ? nextState.collapsedDays
-          : {},
-      updatedAt: new Date().toISOString()
-    };
-    setData(stamped);
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(stamped));
-    } catch {}
-    if (db && user) {
+  // Atomic read-modify-write so stale tabs can never overwrite remote tasks/notes
+  const mutateSharedState = async (updater) => {
+    if (db) {
+      if (!user || !hasLoadedRemote) {
+        showToast('Still syncing latest checklist — try again in a moment');
+        return null;
+      }
+      const previousData = data;
+      const optimistic = normalizeSharedState(updater(previousData));
+      setData(optimistic);
       setSyncStatus('syncing');
       const docRef = doc(db, 'artifacts', appId, 'public', 'data', DOC_COLLECTION, DOC_ID);
-      setDoc(docRef, stamped)
-        .then(() => setSyncStatus('synced'))
-        .catch(() => setSyncStatus('local'));
+      try {
+        const committed = await runTransaction(db, async (tx) => {
+          const snap = await tx.get(docRef);
+          const base = snap.exists() ? snap.data() : getInitialSeedState();
+          const next = normalizeSharedState(updater(base));
+          tx.set(docRef, next);
+          return next;
+        });
+        setData(committed);
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(committed));
+        } catch {}
+        setSyncStatus('synced');
+        return committed;
+      } catch (err) {
+        console.warn('Firestore transaction failed:', err);
+        setData(previousData);
+        setSyncStatus('error');
+        showToast('Could not sync — check your connection');
+        return null;
+      }
     }
+
+    const next = normalizeSharedState(updater(data));
+    setData(next);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(next));
+    } catch {}
+    return next;
+  };
+
+  // Explicit full-document replace for JSON import / plan reset
+  const replaceSharedState = async (nextState) => {
+    if (db && (!user || !hasLoadedRemote)) {
+      showToast('Still syncing latest checklist — try again in a moment');
+      return false;
+    }
+    const previousData = data;
+    try {
+      localStorage.setItem(PRE_REPLACE_BACKUP_KEY, JSON.stringify(previousData));
+    } catch {}
+    const replacement = normalizeSharedState(nextState);
+    if (db) {
+      setData(replacement);
+      setSyncStatus('syncing');
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', DOC_COLLECTION, DOC_ID);
+      try {
+        await runTransaction(db, async (tx) => {
+          tx.set(docRef, replacement);
+        });
+        try {
+          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(replacement));
+        } catch {}
+        setSyncStatus('synced');
+        return true;
+      } catch (err) {
+        console.warn('Firestore replace failed:', err);
+        setData(previousData);
+        setSyncStatus('error');
+        showToast('Could not sync — check your connection');
+        return false;
+      }
+    }
+
+    setData(replacement);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(replacement));
+    } catch {}
+    return true;
   };
 
   // Scroll active day pill into view smoothly
@@ -626,31 +724,31 @@ export default function App() {
   const dayNotes = (data.notes || []).filter((n) => n.dayKey === currentDayMeta.key);
 
   // Task actions
-  const toggleTask = (taskId) => {
+  const toggleTask = async (taskId) => {
     const target = data.tasks.find((t) => t.id === taskId);
     if (!target) return;
     const nextCompleted = !target.completed;
-    const updatedTasks = data.tasks.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            completed: nextCompleted,
-            completedBy: nextCompleted ? author : null,
-            completedAt: nextCompleted ? new Date().toISOString() : null
-          }
-        : t
-    );
-    saveState({ ...data, tasks: updatedTasks });
+    const completedBy = nextCompleted ? author : null;
+    const completedAt = nextCompleted ? new Date().toISOString() : null;
+    const committed = await mutateSharedState((current) => ({
+      ...current,
+      tasks: (current.tasks || []).map((t) =>
+        t.id === taskId
+          ? { ...t, completed: nextCompleted, completedBy, completedAt }
+          : t
+      )
+    }));
+    if (!committed) return;
 
     if (nextCompleted && target.dayKey !== 'open') {
-      const sameDay = updatedTasks.filter((t) => t.dayKey === target.dayKey);
+      const sameDay = (committed.tasks || []).filter((t) => t.dayKey === target.dayKey);
       if (sameDay.length > 0 && sameDay.every((t) => t.completed)) {
         setConfettiActive(true);
       }
     }
   };
 
-  const handleAddTask = (e, targetDayKey = currentDayMeta.key) => {
+  const handleAddTask = async (e, targetDayKey = currentDayMeta.key) => {
     e.preventDefault();
     const trimmed = newTaskTitle.trim();
     if (!trimmed) return;
@@ -666,7 +764,14 @@ export default function App() {
       createdBy: author,
       createdAt: new Date().toISOString()
     };
-    saveState({ ...data, tasks: [...data.tasks, newItem] });
+    const ok = await mutateSharedState((current) => {
+      const tasks = current.tasks || [];
+      return {
+        ...current,
+        tasks: tasks.some((t) => t.id === newItem.id) ? tasks : [...tasks, newItem]
+      };
+    });
+    if (!ok) return;
     setNewTaskTitle('');
     setNewTaskNote('');
     setShowAddDetails(false);
@@ -680,26 +785,38 @@ export default function App() {
     setEditingNote(task.note || '');
   };
 
-  const saveEditTask = (taskId) => {
-    if (!editingTitle.trim()) return;
-    const updated = data.tasks.map((t) =>
-      t.id === taskId
-        ? { ...t, title: editingTitle.trim(), tag: editingTag, note: editingNote.trim() }
-        : t
-    );
-    saveState({ ...data, tasks: updated });
+  const saveEditTask = async (taskId) => {
+    const trimmedTitle = editingTitle.trim();
+    if (!trimmedTitle) return;
+    const tag = editingTag;
+    const trimmedNote = editingNote.trim();
+    const ok = await mutateSharedState((current) => ({
+      ...current,
+      tasks: (current.tasks || []).map((t) =>
+        t.id === taskId ? { ...t, title: trimmedTitle, tag, note: trimmedNote } : t
+      )
+    }));
+    if (!ok) return;
     setEditingTaskId(null);
     showToast('Updated');
   };
 
-  const deleteTask = (taskId) => {
-    saveState({ ...data, tasks: data.tasks.filter((t) => t.id !== taskId) });
-    showToast('Removed');
+  const deleteTask = async (taskId) => {
+    const ok = await mutateSharedState((current) => ({
+      ...current,
+      tasks: (current.tasks || []).filter((t) => t.id !== taskId)
+    }));
+    if (ok) showToast('Removed');
   };
 
-  const moveTaskToDay = (taskId, newDayKey) => {
-    const updated = data.tasks.map((t) => (t.id === taskId ? { ...t, dayKey: newDayKey } : t));
-    saveState({ ...data, tasks: updated });
+  const moveTaskToDay = async (taskId, newDayKey) => {
+    const ok = await mutateSharedState((current) => ({
+      ...current,
+      tasks: (current.tasks || []).map((t) =>
+        t.id === taskId ? { ...t, dayKey: newDayKey } : t
+      )
+    }));
+    if (!ok) return;
     setMoveTaskId(null);
     const label =
       newDayKey === 'open'
@@ -709,7 +826,7 @@ export default function App() {
   };
 
   // Note actions
-  const handleAddNote = (e) => {
+  const handleAddNote = async (e) => {
     e.preventDefault();
     const trimmed = newNoteText.trim();
     if (!trimmed) return;
@@ -720,41 +837,56 @@ export default function App() {
       text: trimmed,
       createdAt: new Date().toISOString()
     };
-    saveState({ ...data, notes: [...(data.notes || []), note] });
+    const ok = await mutateSharedState((current) => {
+      const notes = current.notes || [];
+      return {
+        ...current,
+        notes: notes.some((n) => n.id === note.id) ? notes : [...notes, note]
+      };
+    });
+    if (!ok) return;
     setNewNoteText('');
     setNotesOpen(true);
     showToast(`Note posted as ${author}`);
   };
 
-  const saveEditNote = (noteId) => {
-    if (!editingNoteText.trim()) return;
-    const updated = (data.notes || []).map((n) =>
-      n.id === noteId ? { ...n, text: editingNoteText.trim() } : n
-    );
-    saveState({ ...data, notes: updated });
-    setEditingNoteId(null);
+  const saveEditNote = async (noteId) => {
+    const trimmedText = editingNoteText.trim();
+    if (!trimmedText) return;
+    const ok = await mutateSharedState((current) => ({
+      ...current,
+      notes: (current.notes || []).map((n) =>
+        n.id === noteId ? { ...n, text: trimmedText } : n
+      )
+    }));
+    if (ok) setEditingNoteId(null);
   };
 
-  const deleteNote = (noteId) => {
-    saveState({ ...data, notes: (data.notes || []).filter((n) => n.id !== noteId) });
+  const deleteNote = async (noteId) => {
+    await mutateSharedState((current) => ({
+      ...current,
+      notes: (current.notes || []).filter((n) => n.id !== noteId)
+    }));
   };
 
-  // Collapse / Wrap Up Day
-  const toggleCollapseDay = (dayKey) => {
-    const prev = data.collapsedDays || {};
-    saveState({
-      ...data,
-      collapsedDays: { ...prev, [dayKey]: !prev[dayKey] }
+  // Collapse / Wrap Up Day (local UI preference only — never overwrites Firestore)
+  const updateCollapsedDays = (updater) => {
+    setCollapsedDays((prev) => {
+      const next = updater(prev);
+      try {
+        localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
     });
+  };
+
+  const toggleCollapseDay = (dayKey) => {
+    updateCollapsedDays((prev) => ({ ...prev, [dayKey]: !prev[dayKey] }));
   };
 
   const handleWrapUpAndNext = () => {
     const idx = ALL_DAYS.findIndex((d) => d.key === activeDayKey);
-    const prev = data.collapsedDays || {};
-    saveState({
-      ...data,
-      collapsedDays: { ...prev, [activeDayKey]: true }
-    });
+    updateCollapsedDays((prev) => ({ ...prev, [activeDayKey]: true }));
     if (idx >= 0 && idx < ALL_DAYS.length - 1) {
       setActiveDayKey(ALL_DAYS[idx + 1].key);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -780,14 +912,15 @@ export default function App() {
 
   const handleImportJSON = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       try {
         const parsed = JSON.parse(ev.target.result);
         if (parsed && Array.isArray(parsed.tasks)) {
-          saveState(parsed);
-          showToast('Backup restored');
+          const ok = await replaceSharedState(parsed);
+          if (ok) showToast('Backup restored');
         }
       } catch {
         showToast('Invalid backup file');
@@ -797,8 +930,9 @@ export default function App() {
     setSettingsOpen(false);
   };
 
-  const handleResetDefaults = () => {
-    saveState(getInitialSeedState());
+  const handleResetDefaults = async () => {
+    const ok = await replaceSharedState(getInitialSeedState());
+    if (!ok) return;
     setConfirmResetOpen(false);
     setSettingsOpen(false);
     showToast("Mar's Nur plan reset");
@@ -1045,8 +1179,7 @@ export default function App() {
     );
   };
 
-  const isCurrentCollapsed =
-    viewMode === 'day' && Boolean((data.collapsedDays || {})[activeDayKey]);
+  const isCurrentCollapsed = viewMode === 'day' && Boolean(collapsedDays[activeDayKey]);
 
   return (
     <div className="min-h-screen bg-[#FAF7F2] pb-24 text-[#2E2926]">
@@ -1086,7 +1219,15 @@ export default function App() {
             <div className="flex items-center gap-2">
               <div
                 className="inline-flex items-center gap-1.5 rounded-full border border-[#ECE5DC] bg-[#FAF7F2] px-2.5 py-1 text-[11px] text-[#7E746D]"
-                title={syncStatus === 'synced' ? 'Live synced' : 'Saved locally on device'}
+                title={
+                  syncStatus === 'synced'
+                    ? 'Live synced'
+                    : syncStatus === 'error'
+                    ? 'Sync error — check connection'
+                    : syncStatus === 'syncing'
+                    ? 'Syncing with Firestore'
+                    : 'Saved locally on device'
+                }
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
@@ -1094,15 +1235,23 @@ export default function App() {
                       ? 'bg-[#7A9A82]'
                       : syncStatus === 'syncing'
                       ? 'animate-pulse bg-[#D49FA5]'
+                      : syncStatus === 'error'
+                      ? 'bg-[#C45D5D]'
                       : 'bg-[#BEB3AA]'
                   }`}
                 />
                 <span className="hidden sm:inline">
-                  {syncStatus === 'synced' ? 'Synced' : syncStatus === 'syncing' ? 'Syncing' : 'Local'}
+                  {syncStatus === 'synced'
+                    ? 'Synced'
+                    : syncStatus === 'syncing'
+                    ? 'Syncing'
+                    : syncStatus === 'error'
+                    ? 'Offline'
+                    : 'Local'}
                 </span>
               </div>
 
-              <div className="relative">
+              <div className="relative" ref={settingsRef}>
                 <button
                   type="button"
                   onClick={() => setSettingsOpen((v) => !v)}
@@ -1280,7 +1429,7 @@ export default function App() {
             {ALL_DAYS.map((d) => {
               const dayItems = data.tasks.filter((t) => t.dayKey === d.key);
               const doneCount = dayItems.filter((t) => t.completed).length;
-              const isCollapsed = Boolean((data.collapsedDays || {})[d.key]);
+              const isCollapsed = Boolean(collapsedDays[d.key]);
               const allDone = dayItems.length > 0 && doneCount === dayItems.length;
               const hasTasks = dayItems.length > 0;
               const isSelected = d.key === activeDayKey;
@@ -1709,7 +1858,7 @@ export default function App() {
             {ALL_DAYS.map((d) => {
               const items = data.tasks.filter((t) => t.dayKey === d.key);
               const done = items.filter((t) => t.completed).length;
-              const isCollapsed = Boolean((data.collapsedDays || {})[d.key]);
+              const isCollapsed = Boolean(collapsedDays[d.key]);
               const allDone = items.length > 0 && done === items.length;
 
               return (
