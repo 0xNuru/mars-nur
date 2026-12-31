@@ -1031,13 +1031,13 @@ export default function App() {
             : 'border-[#ECE5DC] bg-white hover:border-[#DFD5CA]'
         }`}
       >
-        <div className="flex items-center gap-3 px-3.5 py-3">
+        <div className="flex items-start gap-3 px-3.5 py-3">
           {/* Circular Checkbox */}
           <button
             type="button"
             onClick={() => toggleTask(task.id)}
             aria-label={`Mark ${task.title} as ${task.completed ? 'incomplete' : 'complete'}`}
-            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-all active:scale-90 ${
+            className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-all active:scale-90 ${
               task.completed
                 ? 'animate-pop-check border-[#7A9A82] bg-[#7A9A82] text-white'
                 : 'border-[#D4C9BF] bg-white hover:border-[#D49FA5]'
@@ -1046,12 +1046,12 @@ export default function App() {
             {task.completed && <Check className="h-3 w-3 stroke-[3]" />}
           </button>
 
-          {/* Compact One-Line Content */}
+          {/* Task Content (wraps cleanly on phones and long titles) */}
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span
                 onClick={() => toggleTask(task.id)}
-                className={`cursor-pointer truncate text-[14px] leading-snug transition ${
+                className={`cursor-pointer break-words text-[14px] leading-snug [text-wrap:pretty] transition ${
                   task.completed ? 'text-[#7E746D] line-through' : 'font-medium text-[#2E2926]'
                 }`}
               >
@@ -1067,30 +1067,39 @@ export default function App() {
                 </span>
               )}
             </div>
-            {task.completed && task.completedBy && (
-              <p className="mt-0.5 text-[10.5px] text-[#5F7B66]">
-                Done by {task.completedBy}
-                {task.completedAt ? ` · ${formatTimeStamp(task.completedAt)}` : ''}
-              </p>
+            {(task.tag || (task.completed && task.completedBy)) && (
+              <div
+                className={`mt-1 flex-wrap items-center gap-x-2 gap-y-1 ${
+                  task.completed && task.completedBy ? 'flex' : 'flex sm:hidden'
+                }`}
+              >
+                {task.tag && (
+                  <span
+                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium sm:hidden ${getTagBadgeClass(
+                      task.tag
+                    )}`}
+                  >
+                    {task.tag}
+                  </span>
+                )}
+                {task.completed && task.completedBy && (
+                  <p className="text-[10.5px] text-[#5F7B66]">
+                    Done by {task.completedBy}
+                    {task.completedAt ? ` · ${formatTimeStamp(task.completedAt)}` : ''}
+                  </p>
+                )}
+              </div>
             )}
           </div>
 
           {/* Inline Action Controls */}
           <div className="flex shrink-0 items-center gap-0.5">
-            {task.tag && (
-              <span
-                className={`mr-1 inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium sm:hidden ${getTagBadgeClass(
-                  task.tag
-                )}`}
-              >
-                {task.tag}
-              </span>
-            )}
             {task.note && (
               <button
                 type="button"
                 onClick={() => setExpandedNoteTaskId(isNoteOpen ? null : task.id)}
                 title="Toggle note"
+                aria-label="Toggle note"
                 className={`rounded-lg p-1.5 transition ${
                   isNoteOpen
                     ? 'bg-[#F8ECEE] text-[#9E5E66]'
@@ -1104,6 +1113,7 @@ export default function App() {
               type="button"
               onClick={() => setMoveTaskId(isMoving ? null : task.id)}
               title="Move to Day"
+              aria-label="Move to day"
               className="rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926]"
             >
               <ArrowRightLeft className="h-3.5 w-3.5" />
@@ -1112,6 +1122,7 @@ export default function App() {
               type="button"
               onClick={() => startEditTask(task)}
               title="Edit task"
+              aria-label="Edit task"
               className="hidden rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926] sm:inline-flex"
             >
               <Edit3 className="h-3.5 w-3.5" />
@@ -1120,6 +1131,7 @@ export default function App() {
               type="button"
               onClick={() => deleteTask(task.id)}
               title="Delete task"
+              aria-label="Delete task"
               className="hidden rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#F8ECEE] hover:text-[#9E5E66] sm:inline-flex"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -1130,7 +1142,7 @@ export default function App() {
         {/* Expandable Note Drawer */}
         {isNoteOpen && task.note && (
           <div className="flex items-start justify-between gap-2 border-t border-[#ECE5DC] bg-[#FAF7F2]/80 px-4 py-2.5 text-xs leading-relaxed text-[#5F554F]">
-            <span>{task.note}</span>
+            <span className="min-w-0 break-words">{task.note}</span>
             <div className="flex shrink-0 gap-1 sm:hidden">
               <button
                 type="button"
@@ -1310,11 +1322,8 @@ export default function App() {
             <h1 className="font-display flex items-center justify-center gap-2 text-4xl font-semibold tracking-tight text-[#2E2926] sm:text-5xl">
               <span>Mar&rsquo;s Nur</span>
             </h1>
-            <p className="mt-1 text-xs tracking-wide text-[#7E746D] sm:text-[13px]">
-              Maryam &amp; Nuru · Abuja, Nigeria
-            </p>
 
-            <div className="mt-3.5 inline-flex items-center gap-2 rounded-full border border-[#E8C5C8] bg-[#FAF0F1] px-4 py-1.5 text-xs font-medium text-[#9E5E66]">
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#E8C5C8] bg-[#FAF0F1] px-4 py-1.5 text-xs font-medium text-[#9E5E66]">
               <Heart className="h-3.5 w-3.5 fill-[#D49FA5] text-[#D49FA5]" />
               <span className="font-display text-[15px] font-semibold">
                 {countdownDays === 0
@@ -1759,7 +1768,7 @@ export default function App() {
                                 </div>
                               ) : (
                                 <>
-                                  <p className="text-[13.5px] leading-relaxed text-[#2E2926]">
+                                  <p className="break-words text-[13.5px] leading-relaxed text-[#2E2926] [text-wrap:pretty]">
                                     {n.text}
                                   </p>
                                   <div className="mt-2 flex items-center justify-between text-[11px] text-[#7E746D]">
@@ -1931,7 +1940,7 @@ export default function App() {
 
         {/* Footer */}
         <footer className="mt-10 text-center text-[11px] text-[#9B9089]">
-          Mar&rsquo;s Nur · Maryam &amp; Nuru · Abuja, Nigeria
+          Mar&rsquo;s Nur
         </footer>
       </div>
 
