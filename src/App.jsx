@@ -25,8 +25,25 @@ import {
   CheckCircle2,
   AlertTriangle,
   Info,
-  ShieldCheck
+  ShieldCheck,
+  GripVertical
 } from 'lucide-react';
+import {
+  DndContext,
+  closestCenter,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors
+} from '@dnd-kit/core';
+import {
+  arrayMove,
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getAuth,
@@ -393,6 +410,75 @@ function ConfettiBurst({ active, onDone }) {
         />
       ))}
     </div>
+  );
+}
+
+function SortableTaskItem({ id, disabled, children }) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging
+  } = useSortable({ id, disabled });
+
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+    zIndex: isDragging ? 20 : undefined,
+    position: isDragging ? 'relative' : undefined
+  };
+
+  return (
+    <div ref={setNodeRef} style={style}>
+      {children({ dragHandleProps: { ...attributes, ...listeners }, isDragging })}
+    </div>
+  );
+}
+
+function SortableTaskList({ dayKey, tasks, editingTaskId, onReorder, renderTask }) {
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+  );
+
+  const setGrabbingBody = (grabbing) => {
+    document.body.classList.toggle('is-dragging-task', grabbing);
+  };
+
+  useEffect(() => () => setGrabbingBody(false), []);
+
+  const handleDragEnd = (event) => {
+    setGrabbingBody(false);
+    const { active, over } = event;
+    if (over && active.id !== over.id) {
+      onReorder(dayKey, active.id, over.id);
+    }
+  };
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragStart={() => setGrabbingBody(true)}
+      onDragCancel={() => setGrabbingBody(false)}
+      onDragEnd={handleDragEnd}
+    >
+      <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+        {tasks.map((task) => (
+          <SortableTaskItem key={task.id} id={task.id} disabled={editingTaskId === task.id}>
+            {({ dragHandleProps, isDragging }) =>
+              renderTask(task, {
+                dragHandleProps,
+                isDragging,
+                canReorder: tasks.length > 1
+              })
+            }
+          </SortableTaskItem>
+        ))}
+      </SortableContext>
+    </DndContext>
   );
 }
 
@@ -825,6 +911,20 @@ export default function App() {
     showToast(`Moved to ${label}`);
   };
 
+  const reorderTasksInDay = async (dayKey, activeId, overId) => {
+    if (!activeId || !overId || activeId === overId) return;
+    await mutateSharedState((current) => {
+      const tasks = current.tasks || [];
+      const fromIndex = tasks.findIndex((t) => t.id === activeId && t.dayKey === dayKey);
+      const toIndex = tasks.findIndex((t) => t.id === overId && t.dayKey === dayKey);
+      if (fromIndex === -1 || toIndex === -1 || fromIndex === toIndex) return current;
+      return {
+        ...current,
+        tasks: arrayMove(tasks, fromIndex, toIndex)
+      };
+    });
+  };
+
   // Note actions
   const handleAddNote = async (e) => {
     e.preventDefault();
@@ -957,8 +1057,8 @@ export default function App() {
     }
   };
 
-  // Reusable Compact One-Line Task Row
-  const renderTaskItem = (task) => {
+  // Reusable Task Row
+  const renderTaskItem = (task, { dragHandleProps = {}, isDragging = false, canReorder = false } = {}) => {
     const isEditing = editingTaskId === task.id;
     const isNoteOpen = expandedNoteTaskId === task.id;
     const isMoving = moveTaskId === task.id;
@@ -1025,13 +1125,27 @@ export default function App() {
     return (
       <div
         key={task.id}
-        className={`group rounded-2xl border transition-all duration-200 ${
-          task.completed
+        className={`group rounded-2xl border transition-all duration-200 has-[.drag-handle:focus-visible]:ring-2 has-[.drag-handle:focus-visible]:ring-[#D49FA5] ${
+          isDragging
+            ? 'border-[#D49FA5] bg-white shadow-[0_12px_28px_rgba(46,41,38,0.12)] ring-1 ring-[#E8C5C8]'
+            : task.completed
             ? 'border-[#DCE6DE] bg-[#EBF1EC]/55'
             : 'border-[#ECE5DC] bg-white hover:border-[#DFD5CA]'
         }`}
       >
-        <div className="flex items-start gap-3 px-3.5 py-3">
+        <div className="flex items-start gap-2.5 px-3.5 py-3">
+          {canReorder && (
+            <button
+              type="button"
+              {...dragHandleProps}
+              aria-label={`Reorder ${task.title}`}
+              title="Drag to reorder"
+              className="drag-handle -ml-1.5 -mt-0.5 flex shrink-0 cursor-grab items-center justify-center rounded-lg p-1.5 text-[#C8BEB6] transition hover:bg-[#FAF7F2] hover:text-[#7E746D] focus-visible:bg-[#FAF0F1] focus-visible:text-[#9E5E66] active:cursor-grabbing"
+            >
+              <GripVertical className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+
           {/* Circular Checkbox */}
           <button
             type="button"
@@ -1623,7 +1737,13 @@ export default function App() {
                   {/* Tasks List / Empty State */}
                   <div className="mt-4 space-y-2">
                     {visibleTasks.length > 0 ? (
-                      visibleTasks.map((t) => renderTaskItem(t))
+                      <SortableTaskList
+                        dayKey={currentDayMeta.key}
+                        tasks={visibleTasks}
+                        editingTaskId={editingTaskId}
+                        onReorder={reorderTasksInDay}
+                        renderTask={renderTaskItem}
+                      />
                     ) : dayTasksAll.length > 0 && hideCompleted ? (
                       <div className="rounded-2xl border border-dashed border-[#D5E1D8] bg-[#EBF1EC]/50 px-4 py-6 text-center text-xs text-[#5F7B66]">
                         All items for this day are checked off!
@@ -1873,7 +1993,7 @@ export default function App() {
               return (
                 <div
                   key={d.key}
-                  className={`overflow-hidden rounded-2xl border bg-white transition ${
+                  className={`rounded-2xl border bg-white transition ${
                     d.isWeddingDay
                       ? 'border-[#E8C5C8] bg-[#FCF6F7]'
                       : isCollapsed || allDone
@@ -1929,7 +2049,13 @@ export default function App() {
 
                   {!isCollapsed && items.length > 0 && (
                     <div className="space-y-2 border-t border-[#F3EEE8] px-4 py-3">
-                      {items.map((t) => renderTaskItem(t))}
+                      <SortableTaskList
+                        dayKey={d.key}
+                        tasks={items}
+                        editingTaskId={editingTaskId}
+                        onReorder={reorderTasksInDay}
+                        renderTask={renderTaskItem}
+                      />
                     </div>
                   )}
                 </div>

@@ -7,4 +7,23 @@
   button:not(:disabled) {
     cursor: pointer;
   }
+  body.is-dragging-task,
+  body.is-dragging-task * {
+    cursor: grabbing !important;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .drag-handle {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
 }
