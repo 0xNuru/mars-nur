@@ -1181,15 +1181,17 @@ export default function App() {
                 </span>
               )}
             </div>
-            {(task.tag || (task.completed && task.completedBy)) && (
-              <div
-                className={`mt-1 flex-wrap items-center gap-x-2 gap-y-1 ${
-                  task.completed && task.completedBy ? 'flex' : 'flex sm:hidden'
-                }`}
-              >
+            {task.completed && task.completedBy && (
+              <p className="mt-0.5 hidden text-[10.5px] text-[#5F7B66] sm:block">
+                Done by {task.completedBy}
+                {task.completedAt ? ` · ${formatTimeStamp(task.completedAt)}` : ''}
+              </p>
+            )}
+            <div className="mt-1.5 flex items-center justify-between gap-2 sm:hidden">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 {task.tag && (
                   <span
-                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium sm:hidden ${getTagBadgeClass(
+                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium ${getTagBadgeClass(
                       task.tag
                     )}`}
                   >
@@ -1203,76 +1205,95 @@ export default function App() {
                   </p>
                 )}
               </div>
-            )}
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setMoveTaskId(isMoving ? null : task.id)}
+                  title="Move to Day"
+                  aria-label={`Move ${task.title} to another day`}
+                  className={`rounded-lg p-1.5 transition ${
+                    isMoving
+                      ? 'bg-[#FAF0F1] text-[#9E5E66]'
+                      : 'text-[#9B9089] hover:bg-[#FAF7F2] hover:text-[#2E2926]'
+                  }`}
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startEditTask(task)}
+                  title="Edit task"
+                  aria-label={`Edit ${task.title}`}
+                  className="rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteTask(task.id)}
+                  title="Delete task"
+                  aria-label={`Delete ${task.title}`}
+                  className="rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#F8ECEE] hover:text-[#9E5E66]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Inline Action Controls */}
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            className={`${task.note ? 'flex' : 'hidden sm:flex'} shrink-0 items-center gap-0.5`}
+          >
             {task.note && (
               <button
                 type="button"
                 onClick={() => setExpandedNoteTaskId(isNoteOpen ? null : task.id)}
                 title="Toggle note"
-                aria-label="Toggle note"
+                aria-label={`Toggle note for ${task.title}`}
                 className={`rounded-lg p-1.5 transition ${
                   isNoteOpen
                     ? 'bg-[#F8ECEE] text-[#9E5E66]'
                     : 'text-[#9B9089] hover:bg-[#FAF7F2] hover:text-[#2E2926]'
                 }`}
               >
-                <Info className="h-3.5 w-3.5" />
+                <Info className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
             <button
               type="button"
               onClick={() => setMoveTaskId(isMoving ? null : task.id)}
               title="Move to Day"
-              aria-label="Move to day"
-              className="rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926]"
+              aria-label={`Move ${task.title} to another day`}
+              className="hidden rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926] sm:inline-flex"
             >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
+              <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={() => startEditTask(task)}
               title="Edit task"
-              aria-label="Edit task"
+              aria-label={`Edit ${task.title}`}
               className="hidden rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#FAF7F2] hover:text-[#2E2926] sm:inline-flex"
             >
-              <Edit3 className="h-3.5 w-3.5" />
+              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={() => deleteTask(task.id)}
               title="Delete task"
-              aria-label="Delete task"
+              aria-label={`Delete ${task.title}`}
               className="hidden rounded-lg p-1.5 text-[#9B9089] transition hover:bg-[#F8ECEE] hover:text-[#9E5E66] sm:inline-flex"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Expandable Note Drawer */}
         {isNoteOpen && task.note && (
-          <div className="flex items-start justify-between gap-2 border-t border-[#ECE5DC] bg-[#FAF7F2]/80 px-4 py-2.5 text-xs leading-relaxed text-[#5F554F]">
-            <span className="min-w-0 break-words">{task.note}</span>
-            <div className="flex shrink-0 gap-1 sm:hidden">
-              <button
-                type="button"
-                onClick={() => startEditTask(task)}
-                className="rounded p-1 text-[#7E746D]"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => deleteTask(task.id)}
-                className="rounded p-1 text-[#9E5E66]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <div className="border-t border-[#ECE5DC] bg-[#FAF7F2]/80 px-4 py-2.5 text-xs leading-relaxed text-[#5F554F]">
+            <span className="block min-w-0 break-words">{task.note}</span>
           </div>
         )}
 
